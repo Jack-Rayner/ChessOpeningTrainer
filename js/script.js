@@ -566,11 +566,13 @@ document.addEventListener('DOMContentLoaded', () => {
         chooseOpening(family || '');
         closeSheet();
         document.body.classList.add('has-drill');
+        document.body.classList.toggle('mode-learn', mode === 'learn');
         $('setupSummaryText').textContent =
             `${mode === 'learn' ? 'Learn' : 'Drill'} · ${side} · ${family ? familyName(family) : 'Any opening'}`;
         $('setupSummary').hidden = false;
         setFolded($('setupCard'), true);
         $('mapSheetButton').hidden = mode !== 'learn';
+        board.resize();
 
         game.reset();
         clearSelection();
@@ -1019,6 +1021,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const pickerItems = () => [...document.querySelectorAll('#pickerOptions .picker-item')];
 
     function openPicker() {
+        // On desktop, open upwards when the button sits too low for the list to fit below.
+        const r = openingButton.getBoundingClientRect();
+        selectWrap.classList.toggle('opens-up', innerHeight - r.bottom < 360 && r.top > innerHeight - r.bottom);
         selectWrap.classList.add('is-open');
         openingButton.setAttribute('aria-expanded', 'true');
         if (matchMedia('(max-width: 760px)').matches) document.body.style.overflow = 'hidden';

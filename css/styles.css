@@ -259,6 +259,65 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 /* Phone-only pieces */
 .move-strip, .sheet-bar, .sheet-scrim { display: none; }
 
+/* ---------- Desktop: the app fits the window ----------
+   The board takes the largest square that fits and never scrolls away; panels that
+   can grow (map, moves, the side column on medium screens) scroll inside themselves. */
+@media (min-width: 761px) {
+    :root {
+        --header-h: 72px; --rail: clamp(320px, 27vw, 380px); --gap: 28px; --pad: 24px;
+        /* The largest board that fits beside the side column and under the header */
+        --board: min(calc(100dvh - var(--header-h) - 44px), calc(100vw - var(--rail) - var(--gap) - 2 * var(--pad) - 16px));
+    }
+    /* The header spans exactly the content below it */
+    .header { max-width: calc(var(--board) + var(--rail) + var(--gap) + 2 * var(--pad)); padding: 16px var(--pad) 0; }
+    .layout {
+        max-width: none; height: calc(100vh - var(--header-h)); height: calc(100dvh - var(--header-h));
+        padding: 18px var(--pad) 20px; gap: var(--gap);
+        grid-template-columns: auto minmax(300px, var(--rail)); grid-template-rows: minmax(0, 1fr);
+        align-items: start;
+    }
+    .board-column { width: var(--board); }
+    .panel { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 12px 2px; scrollbar-width: thin; scrollbar-color: var(--brass-line) transparent; }
+    .moves { grid-template-columns: 2.2em 1fr 1fr 2.2em 1fr 1fr; }
+    .map-lines { max-height: none; }
+    /* Keep "White to move" on one line in a narrow column: the waves give way first */
+    .turn > span:last-of-type { white-space: nowrap; }
+    .turn > svg { flex: 0 1 40px; min-width: 10px; }
+}
+
+/* Wide screens: the panel's cards become grid items around the board.
+   Drill: board | Now, Moves, New drill.  Learn: Map, New drill | board | Now, Moves. */
+@media (min-width: 1180px) {
+    .panel { display: contents; }
+    .layout {
+        grid-template-columns: auto var(--rail);
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        grid-template-areas: "board now" "board moves" "board setup";
+        row-gap: 18px; align-items: stretch;
+    }
+    .board-column { grid-area: board; align-self: start; }
+    .card.now { grid-area: now; }
+    .moves-card { grid-area: moves; min-height: 0; overflow-y: auto; }
+    .setup-card { grid-area: setup; }
+    .map-card { grid-area: map; min-height: 0; overflow-y: auto; }
+    .moves-card, .map-card { scrollbar-width: thin; scrollbar-color: var(--brass-line) transparent; }
+
+    body.mode-learn {
+        --side: clamp(260px, 20vw, 320px);
+        --board: min(calc(100dvh - var(--header-h) - 44px), calc(100vw - var(--side) - var(--rail) - 2 * var(--gap) - 2 * var(--pad) - 16px));
+    }
+    body.mode-learn .header { max-width: calc(var(--side) + var(--board) + var(--rail) + 2 * var(--gap) + 2 * var(--pad)); }
+    body.mode-learn .layout {
+        grid-template-columns: var(--side) auto var(--rail);
+        grid-template-areas: "map board now" "map board moves" "setup board moves";
+    }
+}
+
+/* Desktop: the opening picker opens upwards when there's no room below it */
+@media (min-width: 761px) {
+    .select-wrap.opens-up .picker { top: auto; bottom: calc(100% + 6px); }
+}
+
 /* ---------- Phones ---------- */
 @media (max-width: 760px) {
     body { font-size: 17px; }
