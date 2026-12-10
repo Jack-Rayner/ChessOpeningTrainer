@@ -442,9 +442,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ---------- Learn hints: arrows and marked pieces ----------
 
-    // The Learn arrow: a double brass rule, like the board's frame, closing into a slim
-    // head, with a small bead on the starting square. Sizes scale with the square, with a
-    // floor so the rules stay visible on a phone.
+    // The Learn arrow, shaped like a piece of wrought iron: a single forged bar that ends
+    // in a spear finial with concave sides, a collar where the head is riveted on, and a
+    // pair of small mirrored scrolls at the tail, all outlined in ink like the pieces. Drawn along the x-axis and rotated into place; sizes
+    // scale with the square, with a floor so the bar stays visible on a phone.
     let arrows = [];
     function drawArrows(list) {
         arrows = list;
@@ -462,33 +463,67 @@ document.addEventListener('DOMContentLoaded', () => {
             for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, typeof v === 'number' ? v.toFixed(1) : v);
             return node;
         };
+        const f = n => n.toFixed(1);
         const svg = el('svg', { id: 'boardArrows', class: 'board-arrows', 'aria-hidden': 'true' });
         for (const { from, to } of list) {
             const a = centre(from), b = centre(to);
             if (!a || !b || !a.size) continue;   // board not laid out yet
             const len = Math.hypot(b.x - a.x, b.y - a.y);
             if (!len) continue;
-            const size = a.size;
-            const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len, nx = -uy, ny = ux;
-            const rule = Math.max(1.5, size * 0.03), gap = Math.max(2.5, size * 0.06);
-            const headLen = size * 0.34, headHalf = Math.max(6, size * 0.16);
-            const start = { x: a.x + ux * size * 0.22, y: a.y + uy * size * 0.22 };
-            const tip = { x: b.x - ux * size * 0.12, y: b.y - uy * size * 0.12 };
-            const base = { x: tip.x - ux * headLen, y: tip.y - uy * headLen };
-            const end = { x: base.x + ux * size * 0.08, y: base.y + uy * size * 0.08 };
-            const g = el('g', { class: 'arrow' });
-            for (const side of [1, -1]) {
-                g.append(el('line', {
-                    x1: start.x + nx * gap * side, y1: start.y + ny * gap * side,
-                    x2: end.x + nx * gap * side, y2: end.y + ny * gap * side, 'stroke-width': rule,
-                }));
-            }
-            const notch = { x: base.x + ux * size * 0.07, y: base.y + uy * size * 0.07 };
-            g.append(el('path', { d: `M${tip.x.toFixed(1)} ${tip.y.toFixed(1)}` +
-                ` L${(base.x + nx * headHalf).toFixed(1)} ${(base.y + ny * headHalf).toFixed(1)}` +
-                ` L${notch.x.toFixed(1)} ${notch.y.toFixed(1)}` +
-                ` L${(base.x - nx * headHalf).toFixed(1)} ${(base.y - ny * headHalf).toFixed(1)} Z` }));
-            g.append(el('circle', { cx: a.x + ux * size * 0.14, cy: a.y + uy * size * 0.14, r: Math.max(2.5, size * 0.05) }));
+            const s = a.size;
+            const deg = Math.atan2(b.y - a.y, b.x - a.x), angle = deg * 180 / Math.PI;
+            // Weights follow the pieces: an ink outline about 3% of the square on each side
+            const ink = Math.max(1.2, s * 0.028);
+            const bar = Math.max(2.5, s * 0.06), curl = Math.max(1.8, s * 0.036);
+            const tail = s * 0.2, tip = len - s * 0.1;
+            const head = s * 0.36, half = Math.max(6, s * 0.15);
+            const neck = tip - head;
+            const r = Math.max(3, s * 0.068), turn = 250 * Math.PI / 180;
+            const curlEnd = dir => ({ x: tail - r * Math.sin(turn), y: dir * (r + r * Math.cos(turn - Math.PI)) });
+            const scrolls = [1, -1].map(dir => {
+                const e = curlEnd(dir);
+                return `M${f(tail)} 0 A${f(r)} ${f(r)} 0 1 ${dir > 0 ? 0 : 1} ${f(e.x)} ${f(e.y)}`;
+            }).join(' ');
+            const w = bar * 0.5, bulge = neck + head * 0.32;
+            const finial = `M${f(neck)} ${f(-w)}` +
+                ` Q${f(neck + head * 0.06)} ${f(-half)} ${f(bulge)} ${f(-half)}` +
+                ` Q${f(neck + head * 0.62)} ${f(-half * 0.4)} ${f(tip)} 0` +
+                ` Q${f(neck + head * 0.62)} ${f(half * 0.4)} ${f(bulge)} ${f(half)}` +
+                ` Q${f(neck + head * 0.06)} ${f(half)} ${f(neck)} ${f(w)} Z`;
+            // The whole silhouette in one colour; `grow` thickens it for the ink outline,
+            // `shift` moves it by a screen-space offset (light comes from the top left)
+            const silhouette = (paint, grow = 0, shift = [0, 0]) => {
+                const cos = Math.cos(deg), sin = Math.sin(deg);
+                const dx = shift[0] * cos + shift[1] * sin, dy = -shift[0] * sin + shift[1] * cos;
+                const part = el('g', { transform: `translate(${f(dx)} ${f(dy)})` });
+                const line = (d, width) => part.append(el('path', { d, style: `fill:none;stroke:${paint}`,
+                    'stroke-width': width + grow, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+                const solid = (tag, attrs) => part.append(el(tag, { ...attrs,
+                    style: `fill:${paint};stroke:${grow ? paint : 'none'}`, 'stroke-width': grow, 'stroke-linejoin': 'round' }));
+                line(`M${f(neck)} 0 L${f(tail)} 0`, bar);
+                line(scrolls, curl);
+                for (const dir of [1, -1]) { const e = curlEnd(dir); solid('circle', { cx: e.x, cy: e.y, r: curl * 1.05 }); }
+                solid('rect', { x: neck - bar * 1.5, y: -bar * 1.45, width: bar * 1.05, height: bar * 2.9, rx: bar * 0.3 });
+                solid('path', { d: finial });
+                return part;
+            };
+            const g = el('g', { class: 'arrow', transform: `translate(${f(a.x)} ${f(a.y)}) rotate(${f(angle)})` });
+            // Ink outline, then the brass, then a shaded edge (bottom right) and a lit rim
+            // (top left), each cut out with a mask of the silhouette against a shifted copy
+            const id = `arrow-${svg.childElementCount}`;
+            const defs = el('defs', {});
+            const edge = (name, by) => {
+                const mask = el('mask', { id: `${id}-${name}`, maskUnits: 'userSpaceOnUse', x: -s, y: -s, width: len + 2 * s, height: 2 * s });
+                mask.append(silhouette('white'), silhouette('black', 0, by));
+                defs.append(mask);
+            };
+            const lit = Math.max(0.6, bar * 0.22), dark = Math.max(0.8, bar * 0.3);
+            edge('shade', [-dark, -dark]);
+            edge('light', [lit, lit]);
+            g.append(defs, silhouette('var(--arrow-ink)', 2 * ink), silhouette('var(--arrow-solid)'));
+            const shade = silhouette('var(--arrow-shade)'); shade.setAttribute('mask', `url(#${id}-shade)`);
+            const light = silhouette('var(--arrow-light)'); light.setAttribute('mask', `url(#${id}-light)`);
+            g.append(shade, light);
             svg.append(g);
         }
         host.append(svg);
