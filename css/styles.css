@@ -160,6 +160,11 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .feedback.is-miss { color: var(--accent); }
 .feedback.is-miss .feedback-icon.miss { display: block; color: var(--accent); }
 .feedback.is-end { font-size: 24px; }
+.feedback.is-punish { color: var(--accent); }
+/* Punish mode: your colour follows the opening, so "Play as" isn't needed */
+.setup-card.is-punish .side-field { display: none; }
+.map-type { display: block; font-size: 12px; font-style: italic; color: var(--text-soft); }
+.where-next .wn-gap { margin-top: 10px; }
 .alt { margin-top: 4px; font-style: italic; color: var(--text-soft); }
 .reply { margin-top: 10px; color: var(--text-soft); }
 .reply b { font-weight: 600; color: var(--accent); }
@@ -217,7 +222,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .moves-empty { grid-column: 1 / -1; font-style: italic; color: var(--text-soft); }
 
 /* New drill */
-.seg { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border: 1px solid var(--brass-line); border-radius: var(--r-pill); }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border: 1px solid var(--brass-line); border-radius: var(--r-pill); }
 .seg button { padding: 9px 0; min-height: 40px; border-radius: var(--r-pill); font-family: var(--serif-display); font-size: 16px; color: var(--text-soft); transition: background-color 0.2s ease, color 0.2s ease; }
 .seg button[aria-pressed="true"] { background: var(--solid); color: var(--on-fill); }
 .field-label { display: block; margin: 16px 0 6px 4px; font-family: var(--serif-caps); font-size: 12px; letter-spacing: 0.22em; color: var(--text-soft); }

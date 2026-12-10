@@ -42,12 +42,15 @@ document.addEventListener('DOMContentLoaded', () => {
     let notesData = {};
     let plansData = {};
     let strategyData = {};
+    let punishData = {};
     // Notes and plans are optional: Learn mode works without them.
     const optionalJson = url => fetch(url)
         .then(response => (response.ok ? response.json() : {}))
         .catch(() => ({}));
-    const notesReady = Promise.all(['notes', 'plans', 'strategy'].map(name => optionalJson(`./data/${name}.json`)))
-        .then(([notes, plans, strategy]) => { notesData = notes; plansData = plans; strategyData = strategy; });
+    const notesReady = Promise.all(['notes', 'plans', 'strategy', 'punish'].map(name => optionalJson(`./data/${name}.json`)))
+        .then(([notes, plans, strategy, punish]) => {
+            notesData = notes; plansData = plans; strategyData = strategy; punishData = punish;
+        });
     const dataReady = fetch('./data/openings.json')
         .then(response => {
             if (!response.ok) throw new Error('Failed to load openings');
@@ -326,9 +329,14 @@ document.addEventListener('DOMContentLoaded', () => {
         $('turnPiece').src = `img/chesspieces/nouveau/${white ? 'w' : 'b'}P.svg`;
         $('turnText').textContent = `${white ? 'White' : 'Black'} to move`;
         let note = 'Your opponent is thinking…';
-        if (game.turn() === drill.userColor) {
+        if (drill.busy) note = 'Setting up the position…';
+        else if (game.turn() === drill.userColor) {
             note = 'Your move';
-            if (drill.mode === 'learn') {
+            if (drill.mode === 'punish') {
+                note = drill.step > 0 ? 'Keep the advantage'
+                    : drill.item.type === 'warning' ? 'Find a safe, good move' : 'Find the move that punishes it';
+            }
+            else if (drill.mode === 'learn') {
                 note = drill.hint === 'arrow' ? 'New position: play the arrowed move'
                     : drill.hint === 'piece' ? 'You have seen this one: the piece to move is marked'
                     : 'From memory';
@@ -340,9 +348,10 @@ document.addEventListener('DOMContentLoaded', () => {
     function showActions(which) {
         $('drillActions').hidden = which !== 'drill';
         $('endActions').hidden = which !== 'end';
-        $('bookButton').textContent = drill && drill.mode === 'learn' ? 'Show me' : 'Show book moves';
-        $('practiceAgain').textContent = drill && drill.mode === 'learn' ? 'Same branch again' : 'Retry this line';
-        $('newOpening').textContent = drill && drill.mode === 'learn' ? 'Next run' : 'New drill';
+        const mode = drill && drill.mode;
+        $('bookButton').textContent = mode === 'learn' ? 'Show me' : mode === 'punish' ? 'Hint' : 'Show book moves';
+        $('practiceAgain').textContent = mode === 'learn' ? 'Same branch again' : mode === 'punish' ? 'Try again' : 'Retry this line';
+        $('newOpening').textContent = mode === 'learn' ? 'Next run' : mode === 'punish' ? 'Next position' : 'New drill';
     }
 
     function renderMoves() {
@@ -405,7 +414,7 @@ document.addEventListener('DOMContentLoaded', () => {
         position: 'start',
         pieceTheme: PIECE_THEME,
         onDragStart: (source, piece) => {
-            if (!drill || drill.finished) return false;
+            if (!drill || drill.finished || drill.busy) return false;
             if (game.turn() !== drill.userColor) return false;   // opponent is thinking
             if (piece[0] !== drill.userColor) return false;      // only your own pieces
             if (selected && selected !== source) clearSelection();
@@ -568,7 +577,7 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.classList.add('has-drill');
         document.body.classList.toggle('mode-learn', mode === 'learn');
         $('setupSummaryText').textContent =
-            `${mode === 'learn' ? 'Learn' : 'Drill'} · ${side} · ${family ? familyName(family) : 'Any opening'}`;
+            `${MODE_LABELS[mode]} · ${side} · ${family ? familyName(family) : 'Any opening'}`;
         $('setupSummary').hidden = false;
         setFolded($('setupCard'), true);
         $('mapSheetButton').hidden = mode !== 'learn';
@@ -674,7 +683,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Returns true when the move was a book move and has been played.
     function tryUserMove(from, to) {
-        if (!drill || drill.finished || game.turn() !== drill.userColor) return false;
+        if (!drill || drill.finished || drill.busy || game.turn() !== drill.userColor) return false;
+        if (drill.mode === 'punish') return punishMove(from, to);
         const node = bookNode();
         let move = null;
         try { move = game.move({ from, to, promotion: 'q' }); } catch (e) { /* illegal */ }
@@ -854,13 +864,246 @@ document.addEventListener('DOMContentLoaded', () => {
         showActions('end');
     }
 
+    // ---------- Punish: refute your opponent's mistakes ----------
+    // Each position plays the book up to an opponent's mistake. You find the move that
+    // punishes it (several may be right), avoid the tempting bait, and play on through a
+    // short conversion against the best defence. Positions come back on the same spaced
+    // repetition schedule as Learn mode.
+
+    const punishKey = (family, id) => `${family}|punish|${id}`;
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const TYPE_LABELS = { trap: 'Trap', edge: 'Positional edge', warning: "Don't fall for it" };
+
+    function pickPunishItem(family, avoidId) {
+        const items = punishData[family] || [];
+        const now = Date.now();
+        const rank = item => {
+            const card = memory.cards[punishKey(family, item.id)];
+            if (!card) return 0;                       // new
+            if (card.due <= now) return 1;             // due
+            return 2 + card.box;                       // known: least known first
+        };
+        const pool = items.filter(item => item.id !== avoidId);
+        const choices = pool.length ? pool : items;
+        const best = Math.min(...choices.map(rank));
+        const tied = choices.filter(item => rank(item) === best);
+        return tied[Math.floor(Math.random() * tied.length)];
+    }
+
+    async function startPunish(family, itemId = null) {
+        const items = punishData[family] || [];
+        if (!items.length) { setWho('No punish positions for that opening yet.'); return; }
+        const item = itemId ? items.find(i => i.id === itemId) : pickPunishItem(family, drill && drill.item && drill.item.id);
+        const side = familySide(family);
+
+        selectMode('punish');
+        chooseOpening(family);
+        closeSheet();
+        document.body.classList.add('has-drill');
+        document.body.classList.add('mode-learn');            // three-column layout with the list
+        $('setupSummaryText').textContent = `Punish · ${side} · ${familyName(family)}`;
+        $('setupSummary').hidden = false;
+        setFolded($('setupCard'), true);
+        $('mapSheetButton').hidden = false;
+        board.resize();
+
+        game.reset();
+        clearSelection();
+        clearHints();
+        book = getBook(family);
+        drill = {
+            mode: 'punish', side, family, item, userColor: side === 'White' ? 'w' : 'b',
+            step: 0, misses: 0, hintLevel: 0, clean: true, busy: true, finished: false,
+            mistakes: 0, missesHere: 0, opponentChoices: [], replay: [], focus: null,
+        };
+        board.orientation(side === 'White' ? 'white' : 'black');
+        board.position('start', false);
+        highlightLastMove();
+        setWho(`Punish · ${familyName(family)} as ${side}`);
+        setFeedback(null); setAlt(null); setReply(null); setNote(null);
+        $('whereNext').hidden = true;
+        showActions('drill');
+        renderMoves();
+        renderMap();
+        updateTurn();
+
+        // Play the book quickly up to the mistake.
+        const token = drill;
+        for (const san of item.moves) {
+            await sleep(item.moves.length > 12 ? 160 : 230);
+            if (drill !== token) return;              // a new position was started meanwhile
+            game.move(san);
+            board.position(game.fen());
+            renderMoves();
+            highlightLastMove();
+        }
+        drill.busy = false;
+        const last = item.moves[item.moves.length - 1];
+        if (item.type === 'warning') {
+            setFeedback('punish', 'Careful here');
+            setAlt('The natural move is a trap. Find a safe, good move.');
+        } else {
+            // The mistake was the opponent's move: Black's moves read "...Nd4".
+            setFeedback('punish', `Off book: ${drill.userColor === 'w' ? '...' : ''}${last}`);
+            setAlt('Your opponent left the book. Find the move that punishes it.');
+        }
+        updateTurn();
+    }
+
+    const punishStep = () => drill.item.steps[drill.step];
+
+    function punishHint() {
+        const step = punishStep();
+        if (!step || !step.you) return;
+        drill.clean = false;
+        drill.hintLevel = Math.min(drill.hintLevel + 1, 2);
+        showPunishHint();
+    }
+
+    function showPunishHint() {
+        clearHints();
+        const step = punishStep();
+        if (!step || !step.you || !drill.hintLevel) return;
+        const move = new Chess(game.fen()).move(step.you[0]);
+        if (drill.hintLevel === 1) {
+            markPieces([move.from]);
+            setAlt(step.hint || 'The marked piece is the one to move.');
+        } else {
+            drawArrows([{ from: move.from, to: move.to }]);
+            setAlt(`The punishment is ${step.you[0]}.`);
+        }
+    }
+
+    function punishMove(from, to) {
+        const step = punishStep();
+        let move = null;
+        try { move = game.move({ from, to, promotion: 'q' }); } catch (e) { /* illegal */ }
+        if (!move) return false;
+        const san = move.san;
+
+        if (!step.you.includes(san)) {
+            game.undo();
+            drill.clean = false;
+            drill.misses++;
+            const bait = drill.item.bait;
+            if (bait && drill.step === 0 && bait.move === san) {
+                setFeedback('miss', `${san} is the bait`);
+                setAlt(bait.why);
+            } else {
+                setFeedback('miss', drill.step === 0 ? `${san} doesn't punish it` : `${san} lets the advantage slip`);
+                setAlt(drill.misses === 1 ? (step.hint || 'Look again: what did the last move give up?') : null);
+            }
+            // Help arrives gradually: after two misses mark the piece, after three show the move.
+            if (drill.misses >= 2) { drill.hintLevel = Math.max(drill.hintLevel, drill.misses >= 3 ? 2 : 1); showPunishHint(); }
+            return false;
+        }
+
+        clearHints();
+        drill.misses = 0;
+        drill.hintLevel = 0;
+        const main = step.you[0];
+        setNote(null);
+        if (san !== main) {
+            // Also good: continue with the main line so the conversion makes sense.
+            setFeedback('ok', `${san} also works`);
+            setAlt(`We'll follow the main line, ${main}.`);
+            drill.busy = true;
+            setTimeout(() => {
+                game.undo();
+                game.move(main);
+                board.position(game.fen());
+                drill.busy = false;
+                continuePunish(main);
+            }, 1100);
+            return true;
+        }
+        setFeedback('ok', drill.step === 0 ? `${san}!` : `${san}`);
+        setAlt(null);
+        continuePunish(san);
+        return true;
+    }
+
+    function continuePunish(san) {
+        const step = punishStep();
+        if (step.note) addNote(san, step.note);
+        renderMoves();
+        highlightLastMove();
+        drill.step++;
+        const reply = punishStep();
+        if (!reply) { finishPunish(); return; }
+        drill.busy = true;
+        updateTurn();
+        setTimeout(() => {
+            if (!drill || drill.mode !== 'punish') return;
+            game.move(reply.them);
+            board.position(game.fen());
+            setReply(reply.them);
+            if (reply.note) addNote(reply.them, reply.note);
+            renderMoves();
+            highlightLastMove();
+            drill.step++;
+            drill.busy = false;
+            if (!punishStep()) finishPunish();
+            else updateTurn();
+        }, MOVE_DELAY + 300);
+    }
+
+    function finishPunish() {
+        const { item, family } = drill;
+        drill.finished = true;
+        clearSelection();
+        clearHints();
+        // Score it: a clean find moves it up a box; any help or miss brings it back soon.
+        const key = punishKey(family, item.id);
+        const box = drill.clean ? Math.min(boxOf(memory.cards[key]) + 1, INTERVALS.length - 1) : 1;
+        memory.cards[key] = { box, due: Date.now() + (drill.clean ? INTERVALS[box] : 0) };
+        saveMemory();
+
+        setFeedback('end', item.title);
+        setAlt(TYPE_LABELS[item.type] || null);
+        setResult(drill.clean ? 'Found without help.' : 'Needed some help, so it will come back soon.');
+        const esc = t => t.replace(/[&<>"]/g, ch => `&#${ch.charCodeAt(0)};`);
+        const el = $('whereNext');
+        el.innerHTML = '<p class="wn-head">The mistake</p>' +
+            `<p>${esc(item.mistake)}</p>` +
+            '<p class="wn-head wn-gap">What you\'ve won</p>' +
+            `<p class="wn-aim">${esc(item.won)}</p>`;
+        el.hidden = false;
+        updateTurn();
+        showActions('end');
+        renderMap();
+    }
+
+    function renderPunishMap() {
+        const { family } = drill;
+        const items = punishData[family] || [];
+        const now = Date.now();
+        let known = 0, due = 0, fresh = 0;
+        const rows = items.map(item => {
+            const card = memory.cards[punishKey(family, item.id)];
+            const status = !card ? 'new' : card.box >= 3 ? 'learned' : 'learning';
+            if (!card) fresh++; else if (card.due <= now) due++; else if (card.box >= 3) known++;
+            const current = drill.item && drill.item.id === item.id ? ' aria-current="true"' : '';
+            const name = item.title.replace(/[&<>"]/g, ch => `&#${ch.charCodeAt(0)};`);
+            return `<button type="button" class="map-line" data-punish="${item.id}"${current}>` +
+                `<span class="map-name">${name}<small class="map-type">${TYPE_LABELS[item.type] || ''}</small></span>` +
+                `<span class="dots"><i class="dot is-${status}"></i></span></button>`;
+        });
+        $('mapHeading').textContent = `${familyName(family)} · Punish`;
+        $('mapSummary').textContent = `${items.length} positions · ${fresh} new · ${due} due · ${known} known.`;
+        $('mapPlan').hidden = true;
+        $('mapLines').innerHTML = rows.join('');
+    }
+
     // ---------- Learn: the family map ----------
     // One row per line, one dot per move you make in it, coloured by how well you know it.
 
     function renderMap() {
         const card = $('mapCard');
-        card.hidden = !drill || drill.mode !== 'learn';
+        card.hidden = !drill || (drill.mode !== 'learn' && drill.mode !== 'punish');
         if (card.hidden) return;
+        if (drill.mode === 'punish') { renderPunishMap(); return; }
+        $('mapPlan').hidden = false;
         const { family, userColor: color, tree } = drill;
         const depth = depthFor(family, color);
         const unlocked = traineeKeys(tree, color, depth);
@@ -909,14 +1152,17 @@ document.addEventListener('DOMContentLoaded', () => {
     $('mapLines').addEventListener('click', event => {
         const row = event.target.closest('.map-line');
         if (!row || !drill) return;
+        if (row.dataset.punish) { startPunish(drill.family, row.dataset.punish); return; }
         startDrill({ mode: 'learn', side: drill.side, family: drill.family, focus: Number(row.dataset.line) });
     });
 
     $('restartButton').addEventListener('click', () => {
-        if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family, focus: drill.focus });
+        if (drill && drill.mode === 'punish') startPunish(drill.family, drill.item.id);
+        else if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family, focus: drill.focus });
     });
     $('bookButton').addEventListener('click', () => {
         if (!drill || drill.finished || game.turn() !== drill.userColor) return;
+        if (drill.mode === 'punish') { punishHint(); return; }
         countMistakeHere();
         if (drill.mode === 'learn') {
             gradeHere(false);
@@ -929,10 +1175,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     $('practiceAgain').addEventListener('click', () => {
-        if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family, replay: drill.opponentChoices, focus: drill.focus });
+        if (drill && drill.mode === 'punish') startPunish(drill.family, drill.item.id);
+        else if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family, replay: drill.opponentChoices, focus: drill.focus });
     });
     $('newOpening').addEventListener('click', () => {
-        if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family });
+        if (drill && drill.mode === 'punish') startPunish(drill.family);
+        else if (drill) startDrill({ mode: drill.mode, side: drill.side, family: drill.family });
     });
 
     // ---------- New drill: colour and opening ----------
@@ -948,7 +1196,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const MODE_HINTS = {
         drill: 'Book replies at random; the line stays hidden until the end.',
         learn: 'Learn one opening position by position, with the ideas behind the moves.',
+        punish: 'Your opponent leaves the book with a mistake. Find the punishment and convert it.',
     };
+    const MODE_LABELS = { drill: 'Drill', learn: 'Learn', punish: 'Punish' };
+    const START_LABELS = { drill: 'Begin drill', learn: 'Begin learning', punish: 'Begin punishing' };
+    // Punish mode plays your side of the opening: White in your openings, Black in your defences.
+    const familySide = family => openingsData[family][0].side;
+    const punishFamilies = () => familyOrder.filter(k => (punishData[k] || []).length && openingsData[k]);
 
     // Your last choices are remembered, so the phone's Begin button starts straight away.
     function saveSetup() {
@@ -961,11 +1215,11 @@ document.addEventListener('DOMContentLoaded', () => {
         try { saved = JSON.parse(localStorage.getItem('setup')); } catch (e) { /* ignore */ }
         if (!saved) return;
         if (saved.side === 'White' || saved.side === 'Black') selectSide(saved.side);
-        if (saved.mode === 'drill' || saved.mode === 'learn') selectMode(saved.mode);
+        if (MODE_LABELS[saved.mode]) selectMode(saved.mode);
         if (!saved.family || openingsData[saved.family]) chooseOpening(saved.family || '');
     }
     const setupSummary = () =>
-        `${selectedMode === 'learn' ? 'Learn' : 'Drill'} · ${selectedSide} · ${selectedFamily ? familyName(selectedFamily) : 'Any opening'}`;
+        `${MODE_LABELS[selectedMode]} · ${selectedSide} · ${selectedFamily ? familyName(selectedFamily) : 'Any opening'}`;
     function showReady() {
         saveSetup();
         if (drill) return;
@@ -976,7 +1230,8 @@ document.addEventListener('DOMContentLoaded', () => {
         selectedMode = mode;
         modeButtons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
         $('modeHint').textContent = MODE_HINTS[mode];
-        $('startButton').textContent = mode === 'learn' ? 'Begin learning' : 'Begin drill';
+        $('startButton').textContent = START_LABELS[mode];
+        $('setupCard').classList.toggle('is-punish', mode === 'punish');
         renderPicker();
         showReady();
     }
@@ -992,6 +1247,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function chooseOpening(value) {
         selectedFamily = value;
+        // In Punish mode your colour follows the opening.
+        if (selectedMode === 'punish' && value && openingsData[value] && selectedSide !== familySide(value)) {
+            selectedSide = familySide(value);
+            sideButtons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.side === selectedSide)));
+        }
         $('openingValue').textContent = value ? familyName(value) : 'Any opening';
         document.querySelectorAll('#pickerOptions .picker-item').forEach(item =>
             item.setAttribute('aria-selected', String(item.dataset.value === value)));
@@ -1006,6 +1266,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const item = (value, label, count) =>
             `<button type="button" class="picker-item" role="option" data-value="${value}" aria-selected="false">${tick}${label}<span class="count">${count}</span></button>`;
 
+        // Punish mode lists only the openings that have punish positions.
+        if (selectedMode === 'punish') {
+            const families = punishFamilies();
+            if (!families.includes(selectedFamily)) selectedFamily = families[0] || '';
+            $('pickerOptions').innerHTML = `<p class="picker-group">Openings with punish positions</p>` +
+                families.map(k => item(k, familyName(k), `${punishData[k].length} positions`)).join('');
+            chooseOpening(selectedFamily);
+            return;
+        }
         // Learn mode teaches one family at a time, so "Any opening" isn't offered there.
         const learning = selectedMode === 'learn';
         if (learning && !selectedFamily) selectedFamily = own[0] || '';
@@ -1068,7 +1337,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function beginFromSetup() {
         await dataReady;
         closePicker(false);
-        startDrill({ mode: selectedMode, side: selectedSide, family: selectedFamily || null });
+        if (selectedMode === 'punish') startPunish(selectedFamily);
+        else startDrill({ mode: selectedMode, side: selectedSide, family: selectedFamily || null });
         $('beginLabel').textContent = 'Next';
     }
     $('startButton').addEventListener('click', beginFromSetup);
@@ -1169,7 +1439,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Plays a book move for the trainee (used by the demo autoplay); the opponent
         // then replies on its own as usual.
-        if (action === 'makeMove' && drill && !drill.finished && game.turn() === drill.userColor) {
+        if (action === 'makeMove' && drill && drill.mode !== 'punish' && !drill.finished && game.turn() === drill.userColor) {
             const node = bookNode();
             if (!node || !node.moves.size) return;
             // Goes through the normal move check, so Learn mode scores it like a real move.
